@@ -135,6 +135,15 @@ jobs:
           public_dir="$HOME/public_html/php-sandbox"
           site_url="https://se.ifmo.ru/~$2/php-sandbox"
 
+          if ! command -v php >/dev/null; then
+            echo "PHP CLI is unavailable on Helios." >&2
+            exit 1
+          fi
+          php -r '
+            printf("Helios CLI: PHP %s, pdo_sqlite=%s\n", PHP_VERSION, extension_loaded("pdo_sqlite") ? "yes" : "no");
+            exit(PHP_VERSION_ID >= 80200 && extension_loaded("pdo_sqlite") ? 0 : 1);
+          ' || { echo "Helios requires PHP 8.2+ with pdo_sqlite to initialize Laravel." >&2; exit 1; }
+
           cd "$release_dir"
           echo "Extracting uploaded archive"
           tar -xzf source.tar.gz
@@ -155,10 +164,18 @@ jobs:
           cat > "$public_dir/index.php.new" <<'PHP'
           <?php
           $root = dirname(__DIR__, 2).'/.local/share/php-sandbox/current';
-          if (PHP_VERSION_ID < 80300 || !is_file($root.'/vendor/autoload.php')) {
+          $error = null;
+          if (PHP_VERSION_ID < 80200) {
+              $error = 'PHP Sandbox requires web PHP 8.2 or newer.';
+          } elseif (!extension_loaded('pdo_sqlite')) {
+              $error = 'PHP Sandbox requires the pdo_sqlite extension in web PHP.';
+          } elseif (!is_readable($root.'/vendor/autoload.php')) {
+              $error = 'The PHP Sandbox release is unavailable to web PHP.';
+          }
+          if ($error !== null) {
               http_response_code(503);
               header('Content-Type: text/plain; charset=UTF-8');
-              exit('PHP Sandbox requires PHP 8.3+ and an initialized Laravel release.');
+              exit($error);
           }
 
           require $root.'/public/index.php';
@@ -167,11 +184,6 @@ jobs:
           mv -f "$public_dir/index.php.new" "$public_dir/index.php"
           echo "Web files published to $public_dir."
           echo "Site URL: $site_url/"
-
-          if ! command -v php >/dev/null || ! php -r 'exit(PHP_VERSION_ID >= 80300 && extension_loaded("pdo_sqlite") ? 0 : 1);'; then
-            echo "Web files published. Laravel initialization requires PHP 8.3+ and pdo_sqlite on Helios." >&2
-            exit 0
-          fi
 
           data_dir="$deploy_dir/data"
           mkdir -p "$data_dir"
@@ -191,6 +203,7 @@ jobs:
           DB_CONNECTION=sqlite
           DB_DATABASE="$data_dir/database.sqlite"
           SESSION_DRIVER=database
+          SESSION_SECURE_COOKIE=true
           SESSION_PATH=/~$2/php-sandbox
           ENV
 
@@ -199,6 +212,9 @@ jobs:
           ln -sfn "$release_dir" "$deploy_dir/current"
           echo "Laravel initialized. Code execution requires a separate Linux Docker backend."
           HELIOS
+            echo "Checking Laravel login over HTTPS"
+            curl --fail --silent --show-error --location --max-time 25 --output /dev/null \
+              "https://se.ifmo.ru/~$DEPLOY_USER/php-sandbox/login"
             exit 0
           fi
 

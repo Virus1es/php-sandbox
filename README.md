@@ -1,6 +1,6 @@
 # PHP Sandbox
 
-Учебная веб-консоль на Laravel 13. Laravel Fortify отвечает за регистрацию и вход, SQLite хранит историю запусков, а Docker выполняет PHP-код в отдельном контейнере.
+Учебная веб-консоль на Laravel 12. Laravel Fortify отвечает за регистрацию и вход, SQLite хранит историю запусков, а Docker выполняет PHP-код в отдельном контейнере.
 
 ## Запуск через Docker Compose
 
@@ -19,7 +19,7 @@ Compose публикует порт только на `127.0.0.1`. Сервис�
 
 ## Локальный запуск в PowerShell
 
-Требуются PHP 8.3+ с расширением `pdo_sqlite`, Composer, Node.js с npm и запущенный Docker Desktop в режиме Linux-контейнеров.
+Требуются PHP 8.2+ с расширением `pdo_sqlite`, Composer, Node.js с npm и запущенный Docker Desktop в режиме Linux-контейнеров.
 
 ```powershell
 Set-Location -LiteralPath 'D:\My folder\Pets\php-sandbox'
