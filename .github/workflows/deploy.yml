@@ -35,9 +35,12 @@ jobs:
             sudo apt-get install -y sshpass
           fi
 
-      - name: Install Laravel dependencies for Helios
+      - name: Build Laravel bundle for Helios
         if: env.DEPLOY_HOST == 'helios.cs.ifmo.ru'
-        run: composer install --no-dev --prefer-dist --no-interaction --no-progress --no-scripts
+        run: |
+          composer install --no-dev --prefer-dist --no-interaction --no-progress --no-scripts
+          npm ci
+          npm run build
 
       - name: Upload and deploy Laravel
         env:
@@ -84,7 +87,7 @@ jobs:
             bundle="$RUNNER_TEMP/php-sandbox-bundle"
             mkdir -p "$bundle"
             git archive HEAD | tar -xf - -C "$bundle"
-            tar -czf "$archive" -C "$bundle" . -C "$GITHUB_WORKSPACE" vendor
+            tar -czf "$archive" -C "$bundle" . -C "$GITHUB_WORKSPACE" vendor public/build
           else
             git archive --format=tar.gz HEAD > "$archive"
           fi
@@ -111,6 +114,9 @@ jobs:
           for asset in favicon.ico robots.txt sandbox.css sandbox.js .htaccess; do
             install -m 644 "public/$asset" "$public_dir/$asset"
           done
+
+          install -d -m 755 "$public_dir/build"
+          install -m 644 public/build/collaboration.js "$public_dir/build/collaboration.js"
 
           cat > "$public_dir/index.php.new" <<'PHP'
           <?php

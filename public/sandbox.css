@@ -97,3 +97,23 @@ td code { font-size: .875rem; }
     textarea, .saved-code { min-height: 275px; }
     .output { min-height: 155px; }
 }
+
+.collaboration-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px 14px;
+    margin-bottom: 14px;
+    font-size: .875rem;
+}
+.collaboration-bar:has([hidden]):not(#shared-room) { margin-bottom: 0; }
+.collaboration-bar input {
+    flex: 1 1 250px;
+    min-width: 0;
+    border: 1px solid var(--line);
+    background: var(--surface);
+    color: var(--text);
+    border-radius: 8px;
+    padding: 8px 10px;
+}
+.collaboration-bar [role="status"]:empty { display: none; }

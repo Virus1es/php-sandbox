@@ -1,0 +1,13 @@
+{
+  "name": "php-sandbox-editor",
+  "private": true,
+  "scripts": {
+    "build": "esbuild resources/js/collaboration.js --bundle --format=esm --minify --legal-comments=inline --outfile=public/build/collaboration.js"
+  },
+  "dependencies": {
+    "yjs": "13.6.33"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2"
+  }
+}

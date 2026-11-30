@@ -1,3 +1,10 @@
+FROM node:24-alpine AS editor-build
+WORKDIR /editor
+COPY package.json package-lock.json ./
+RUN npm ci
+COPY resources/js/ resources/js/
+RUN npm run build
+
 FROM docker:29-cli AS docker-cli
 FROM composer:2 AS composer-bin
 FROM php:8.3-cli-bookworm
@@ -16,6 +23,7 @@ COPY composer.json composer.lock ./
 RUN composer install --no-dev --prefer-dist --no-interaction --no-progress --no-scripts --no-autoloader
 
 COPY . .
+COPY --from=editor-build /editor/public/build/ public/build/
 RUN composer dump-autoload --no-dev --classmap-authoritative --no-interaction \
     && chown -R www-data:www-data bootstrap/cache storage
 
