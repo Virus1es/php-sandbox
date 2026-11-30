@@ -66,23 +66,40 @@ jobs:
             -o "Port=$DEPLOY_PORT"
             -o BatchMode=no
             -o ConnectTimeout=15
+            -o ServerAliveInterval=15
+            -o ServerAliveCountMax=3
             -o StrictHostKeyChecking=accept-new
             -o "UserKnownHostsFile=$RUNNER_TEMP/php-sandbox-ssh/known_hosts"
             -o PubkeyAuthentication=no
             -o PreferredAuthentications=keyboard-interactive,password
             -o NumberOfPasswordPrompts=1
           )
+          run_bounded() {
+            local limit="$1" label="$2" rc
+            shift 2
+            printf '%s\n' "$label (limit: $limit)"
+            if timeout --kill-after=10s "$limit" "$@"; then
+              return
+            else
+              rc=$?
+            fi
+            echo "::error::$label failed (exit $rc). Exit 124 means the time limit was reached."
+            return "$rc"
+          }
+
           target="$DEPLOY_USER@$DEPLOY_HOST"
           release="$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           remote_dir=".local/share/php-sandbox/releases/$release"
           archive="$RUNNER_TEMP/php-sandbox-$release.tar.gz"
 
-          sshpass -e ssh "${ssh_options[@]}" "$target" sh -s -- "$remote_dir" <<'REMOTE'
+          run_bounded 90s "Prepare release directory over SSH" \
+            sshpass -e ssh -T "${ssh_options[@]}" "$target" sh -s -- "$remote_dir" <<'REMOTE'
           set -eu
           umask 077
           mkdir -p -- "$HOME/$1"
           REMOTE
 
+          echo "Preparing source archive"
           if [ "$DEPLOY_HOST" = helios.cs.ifmo.ru ]; then
             bundle="$RUNNER_TEMP/php-sandbox-bundle"
             mkdir -p "$bundle"
@@ -91,10 +108,26 @@ jobs:
           else
             git archive --format=tar.gz HEAD > "$archive"
           fi
-          sshpass -e scp -O "${ssh_options[@]}" "$archive" "$target:$remote_dir/source.tar.gz"
+          archive_bytes=$(wc -c < "$archive" | tr -d '[:space:]')
+          echo "Archive size: $archive_bytes bytes"
+          upload_command="sh -c '
+          set -eu
+          umask 077
+          cd \"\$HOME/$remote_dir\"
+          cat > source.tar.gz.part
+          actual_bytes=\$(wc -c < source.tar.gz.part | tr -d \"[:space:]\")
+          if [ \"\$actual_bytes\" != \"$archive_bytes\" ]; then
+            echo \"Archive transfer was incomplete.\" >&2
+            exit 1
+          fi
+          mv -f source.tar.gz.part source.tar.gz'"
+          run_bounded 4m "Upload archive over SSH" \
+            sshpass -e ssh -T "${ssh_options[@]}" "$target" "$upload_command" < "$archive"
+          echo "Archive uploaded"
 
           if [ "$DEPLOY_HOST" = helios.cs.ifmo.ru ]; then
-            sshpass -e ssh "${ssh_options[@]}" "$target" sh -s -- "$remote_dir" "$DEPLOY_USER" <<'HELIOS'
+            run_bounded 4m "Publish Laravel on Helios" \
+              sshpass -e ssh -T "${ssh_options[@]}" "$target" sh -s -- "$remote_dir" "$DEPLOY_USER" <<'HELIOS'
           set -eu
           umask 077
           release_dir="$HOME/$1"
@@ -103,6 +136,7 @@ jobs:
           site_url="https://se.ifmo.ru/~$2/php-sandbox"
 
           cd "$release_dir"
+          echo "Extracting uploaded archive"
           tar -xzf source.tar.gz
           rm -- source.tar.gz
 
@@ -160,6 +194,7 @@ jobs:
           SESSION_PATH=/~$2/php-sandbox
           ENV
 
+          echo "Running Laravel migrations"
           php artisan migrate --force
           ln -sfn "$release_dir" "$deploy_dir/current"
           echo "Laravel initialized. Code execution requires a separate Linux Docker backend."
@@ -167,11 +202,13 @@ jobs:
             exit 0
           fi
 
-          sshpass -e ssh "${ssh_options[@]}" "$target" sh -s -- "$remote_dir" "$APP_PORT" <<'REMOTE'
+          run_bounded 18m "Deploy Laravel with Docker Compose" \
+            sshpass -e ssh -T "${ssh_options[@]}" "$target" sh -s -- "$remote_dir" "$APP_PORT" <<'REMOTE'
           set -eu
           release_dir="$HOME/$1"
           export APP_PORT="$2"
           cd "$release_dir"
+          echo "Extracting uploaded archive"
           tar -xzf source.tar.gz
           rm -- source.tar.gz
 
