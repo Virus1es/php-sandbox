@@ -140,14 +140,61 @@ jobs:
             exit 1
           fi
           php -r '
-            printf("Helios CLI: PHP %s, pdo_sqlite=%s\n", PHP_VERSION, extension_loaded("pdo_sqlite") ? "yes" : "no");
-            exit(PHP_VERSION_ID >= 80200 && extension_loaded("pdo_sqlite") ? 0 : 1);
-          ' || { echo "Helios requires PHP 8.2+ with pdo_sqlite to initialize Laravel." >&2; exit 1; }
+            printf("Helios CLI: PHP %s, pdo_pgsql=%s\n", PHP_VERSION, extension_loaded("pdo_pgsql") ? "yes" : "no");
+            exit(PHP_VERSION_ID >= 80200 && extension_loaded("pdo_pgsql") ? 0 : 1);
+          ' || { echo "Helios requires PHP 8.2+ with pdo_pgsql to initialize Laravel." >&2; exit 1; }
 
           cd "$release_dir"
           echo "Extracting uploaded archive"
           tar -xzf source.tar.gz
           rm -- source.tar.gz
+
+          export PGPASSFILE="$HOME/.pgpass"
+          if [ ! -r "$PGPASSFILE" ]; then
+            echo "Helios PostgreSQL password file (~/.pgpass) is unavailable." >&2
+            exit 1
+          fi
+          if ! command -v psql >/dev/null; then
+            echo "The PostgreSQL client (psql) is unavailable on Helios." >&2
+            exit 1
+          fi
+
+          pg() {
+            psql -X -w -h pg -p 5432 -d studs -U "$db_user" -v ON_ERROR_STOP=1 "$@"
+          }
+          owns_schema() {
+            [ "$(pg -At -v schema="$1" <<'SQL'
+          SELECT 1
+          FROM pg_namespace
+          WHERE nspname = :'schema'
+            AND nspowner = (SELECT oid FROM pg_roles WHERE rolname = current_user)
+            AND has_schema_privilege(oid, 'USAGE')
+            AND has_schema_privilege(oid, 'CREATE');
+          SQL
+            )" = 1 ]
+          }
+
+          db_user="$2"
+          db_schema="${db_user}_php_sandbox"
+          db_prefix=
+          echo "Checking the Helios PostgreSQL connection"
+          pg -c 'SELECT 1' >/dev/null
+          if pg -v schema="$db_schema" <<'SQL'
+          CREATE SCHEMA IF NOT EXISTS :"schema";
+          SQL
+          then
+            if ! owns_schema "$db_schema"; then
+              echo "The deployment schema is not owned by the Helios PostgreSQL user." >&2
+              exit 1
+            fi
+          else
+            db_schema="$db_user"
+            db_prefix=php_sandbox_
+            if ! owns_schema "$db_schema"; then
+              echo "The Helios PostgreSQL account needs its own writable schema in studs." >&2
+              exit 1
+            fi
+          fi
 
           if [ ! -d "$HOME/public_html" ]; then
             mkdir -m 755 "$HOME/public_html"
@@ -163,12 +210,15 @@ jobs:
 
           cat > "$public_dir/index.php.new" <<'PHP'
           <?php
-          $root = dirname(__DIR__, 2).'/.local/share/php-sandbox/current';
+          $home = dirname(__DIR__, 2);
+          $root = $home.'/.local/share/php-sandbox/current';
           $error = null;
           if (PHP_VERSION_ID < 80200) {
               $error = 'PHP Sandbox requires web PHP 8.2 or newer.';
-          } elseif (!extension_loaded('pdo_sqlite')) {
-              $error = 'PHP Sandbox requires the pdo_sqlite extension in web PHP.';
+          } elseif (!extension_loaded('pdo_pgsql')) {
+              $error = 'PHP Sandbox requires the pdo_pgsql extension in web PHP.';
+          } elseif (!is_readable($home.'/.pgpass') || !function_exists('putenv')) {
+              $error = 'Web PHP cannot configure the Helios PostgreSQL password file.';
           } elseif (!is_readable($root.'/vendor/autoload.php')) {
               $error = 'The PHP Sandbox release is unavailable to web PHP.';
           }
@@ -178,6 +228,7 @@ jobs:
               exit($error);
           }
 
+          putenv('PGPASSFILE='.$home.'/.pgpass');
           require $root.'/public/index.php';
           PHP
           chmod 644 "$public_dir/index.php.new"
@@ -191,8 +242,6 @@ jobs:
             php -r 'echo "base64:".base64_encode(random_bytes(32));' > "$data_dir/app.key.tmp"
             mv -f "$data_dir/app.key.tmp" "$data_dir/app.key"
           fi
-          touch "$data_dir/database.sqlite"
-
           cat > .env <<ENV
           APP_NAME="PHP Sandbox"
           APP_ENV=production
@@ -200,8 +249,13 @@ jobs:
           APP_LOCALE=ru
           APP_KEY=$(cat "$data_dir/app.key")
           APP_URL=$site_url
-          DB_CONNECTION=sqlite
-          DB_DATABASE="$data_dir/database.sqlite"
+          DB_CONNECTION=pgsql
+          DB_HOST=pg
+          DB_PORT=5432
+          DB_DATABASE=studs
+          DB_USERNAME=$db_user
+          DB_SEARCH_PATH=$db_schema
+          DB_PREFIX=$db_prefix
           SESSION_DRIVER=database
           SESSION_SECURE_COOKIE=true
           SESSION_PATH=/~$2/php-sandbox
