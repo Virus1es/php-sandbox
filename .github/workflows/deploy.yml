@@ -35,7 +35,11 @@ jobs:
             sudo apt-get install -y sshpass
           fi
 
-      - name: Upload and deploy with Docker Compose
+      - name: Install Laravel dependencies for Helios
+        if: env.DEPLOY_HOST == 'helios.cs.ifmo.ru'
+        run: composer install --no-dev --prefer-dist --no-interaction --no-progress --no-scripts
+
+      - name: Upload and deploy Laravel
         env:
           SSHPASS: ${{ secrets.HELIOS_PASSWORD || secrets.DEPLOY_SSH_KEY }}
         run: |
@@ -76,8 +80,86 @@ jobs:
           mkdir -p -- "$HOME/$1"
           REMOTE
 
-          git archive --format=tar.gz HEAD > "$archive"
+          if [ "$DEPLOY_HOST" = helios.cs.ifmo.ru ]; then
+            bundle="$RUNNER_TEMP/php-sandbox-bundle"
+            mkdir -p "$bundle"
+            git archive HEAD | tar -xf - -C "$bundle"
+            tar -czf "$archive" -C "$bundle" . -C "$GITHUB_WORKSPACE" vendor
+          else
+            git archive --format=tar.gz HEAD > "$archive"
+          fi
           sshpass -e scp -O "${ssh_options[@]}" "$archive" "$target:$remote_dir/source.tar.gz"
+
+          if [ "$DEPLOY_HOST" = helios.cs.ifmo.ru ]; then
+            sshpass -e ssh "${ssh_options[@]}" "$target" sh -s -- "$remote_dir" "$DEPLOY_USER" <<'HELIOS'
+          set -eu
+          umask 077
+          release_dir="$HOME/$1"
+          deploy_dir="$HOME/.local/share/php-sandbox"
+          public_dir="$HOME/public_html/php-sandbox"
+          site_url="https://se.ifmo.ru/~$2/php-sandbox"
+
+          cd "$release_dir"
+          tar -xzf source.tar.gz
+          rm -- source.tar.gz
+
+          if [ ! -d "$HOME/public_html" ]; then
+            mkdir -m 755 "$HOME/public_html"
+          fi
+          mkdir -p "$public_dir"
+          chmod 755 "$public_dir"
+          for asset in favicon.ico robots.txt sandbox.css sandbox.js .htaccess; do
+            install -m 644 "public/$asset" "$public_dir/$asset"
+          done
+
+          cat > "$public_dir/index.php.new" <<'PHP'
+          <?php
+          $root = dirname(__DIR__, 2).'/.local/share/php-sandbox/current';
+          if (PHP_VERSION_ID < 80300 || !is_file($root.'/vendor/autoload.php')) {
+              http_response_code(503);
+              header('Content-Type: text/plain; charset=UTF-8');
+              exit('PHP Sandbox requires PHP 8.3+ and an initialized Laravel release.');
+          }
+
+          require $root.'/public/index.php';
+          PHP
+          chmod 644 "$public_dir/index.php.new"
+          mv -f "$public_dir/index.php.new" "$public_dir/index.php"
+          echo "Web files published to $public_dir."
+          echo "Site URL: $site_url/"
+
+          if ! command -v php >/dev/null || ! php -r 'exit(PHP_VERSION_ID >= 80300 && extension_loaded("pdo_sqlite") ? 0 : 1);'; then
+            echo "Web files published. Laravel initialization requires PHP 8.3+ and pdo_sqlite on Helios." >&2
+            exit 0
+          fi
+
+          data_dir="$deploy_dir/data"
+          mkdir -p "$data_dir"
+          if [ ! -s "$data_dir/app.key" ]; then
+            php -r 'echo "base64:".base64_encode(random_bytes(32));' > "$data_dir/app.key.tmp"
+            mv -f "$data_dir/app.key.tmp" "$data_dir/app.key"
+          fi
+          touch "$data_dir/database.sqlite"
+
+          cat > .env <<ENV
+          APP_NAME="PHP Sandbox"
+          APP_ENV=production
+          APP_DEBUG=false
+          APP_LOCALE=ru
+          APP_KEY=$(cat "$data_dir/app.key")
+          APP_URL=$site_url
+          DB_CONNECTION=sqlite
+          DB_DATABASE="$data_dir/database.sqlite"
+          SESSION_DRIVER=database
+          SESSION_PATH=/~$2/php-sandbox
+          ENV
+
+          php artisan migrate --force
+          ln -sfn "$release_dir" "$deploy_dir/current"
+          echo "Laravel initialized. Code execution requires a separate Linux Docker backend."
+          HELIOS
+            exit 0
+          fi
 
           sshpass -e ssh "${ssh_options[@]}" "$target" sh -s -- "$remote_dir" "$APP_PORT" <<'REMOTE'
           set -eu
