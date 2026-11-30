@@ -1,0 +1,41 @@
+services:
+  web:
+    build: .
+    image: php-sandbox-web:local
+    depends_on:
+      sandbox-image:
+        condition: service_completed_successfully
+    ports:
+      - "127.0.0.1:${APP_PORT:-8000}:8000"
+    environment:
+      APP_NAME: PHP Sandbox
+      APP_ENV: local
+      APP_DEBUG: "false"
+      APP_URL: "http://127.0.0.1:${APP_PORT:-8000}"
+      APP_LOCALE: ru
+      DB_CONNECTION: sqlite
+      DB_DATABASE: /data/db/database.sqlite
+      LOG_CHANNEL: stderr
+      EXECUTOR_IMAGE: ${EXECUTOR_IMAGE:-php:8.2-cli}
+    volumes:
+      - app-data:/data
+      - /var/run/docker.sock:/var/run/docker.sock
+    healthcheck:
+      test: ["CMD", "php", "-r", "exit(@file_get_contents('http://127.0.0.1:8000/up') === false ? 1 : 0);"]
+      interval: 5s
+      timeout: 3s
+      retries: 6
+      start_period: 10s
+
+  sandbox-image:
+    image: docker:29-cli
+    environment:
+      EXECUTOR_IMAGE: ${EXECUTOR_IMAGE:-php:8.2-cli}
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    entrypoint: ["sh", "-ec"]
+    command:
+      - docker image inspect "$$EXECUTOR_IMAGE" >/dev/null 2>&1 || docker pull "$$EXECUTOR_IMAGE"
+
+volumes:
+  app-data:
