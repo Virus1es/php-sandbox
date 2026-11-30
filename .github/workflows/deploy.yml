@@ -28,24 +28,23 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Configure SSH
-        env:
-          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
-          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+      - name: Install password SSH client
         run: |
-          set -euo pipefail
-          : "${DEPLOY_USER:?Set DEPLOY_SSH_USER or HELIOS_LOGIN}"
-          : "${DEPLOY_SSH_KEY:?Set DEPLOY_SSH_KEY}"
-          : "${DEPLOY_KNOWN_HOSTS:?Set DEPLOY_KNOWN_HOSTS}"
-
-          umask 077
-          install -d -m 700 "$RUNNER_TEMP/php-sandbox-ssh"
-          printf '%s\n' "$DEPLOY_SSH_KEY" | tr -d '\r' > "$RUNNER_TEMP/php-sandbox-ssh/key"
-          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" | tr -d '\r' > "$RUNNER_TEMP/php-sandbox-ssh/known_hosts"
+          if ! command -v sshpass >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y sshpass
+          fi
 
       - name: Upload and deploy with Docker Compose
+        env:
+          SSHPASS: ${{ secrets.HELIOS_PASSWORD || secrets.DEPLOY_SSH_KEY }}
         run: |
           set -euo pipefail
+
+          : "${DEPLOY_USER:?Set DEPLOY_SSH_USER or HELIOS_LOGIN}"
+          : "${SSHPASS:?Set HELIOS_PASSWORD or use the existing DEPLOY_SSH_KEY password}"
+          umask 077
+          install -d -m 700 "$RUNNER_TEMP/php-sandbox-ssh"
 
           [[ "$DEPLOY_USER" =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$ ]]
           [[ "$DEPLOY_HOST" =~ ^[a-zA-Z0-9][a-zA-Z0-9.-]*$ ]]
@@ -58,50 +57,56 @@ jobs:
 
           ssh_options=(
             -o "Port=$DEPLOY_PORT"
-            -o BatchMode=yes
+            -o BatchMode=no
             -o ConnectTimeout=15
-            -o StrictHostKeyChecking=yes
+            -o StrictHostKeyChecking=accept-new
             -o "UserKnownHostsFile=$RUNNER_TEMP/php-sandbox-ssh/known_hosts"
-            -o IdentitiesOnly=yes
-            -i "$RUNNER_TEMP/php-sandbox-ssh/key"
+            -o PubkeyAuthentication=no
+            -o PreferredAuthentications=keyboard-interactive,password
+            -o NumberOfPasswordPrompts=1
           )
           target="$DEPLOY_USER@$DEPLOY_HOST"
           release="$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           remote_dir=".local/share/php-sandbox/releases/$release"
           archive="$RUNNER_TEMP/php-sandbox-$release.tar.gz"
 
-          ssh "${ssh_options[@]}" "$target" bash -s -- "$remote_dir" <<'REMOTE'
-          set -euo pipefail
-          if ! command -v docker >/dev/null || ! docker compose version; then
-            echo "The deployment server needs Docker Engine and Docker Compose." >&2
-            exit 1
-          fi
-          if [[ "$(docker info --format '{{.OSType}}')" != linux || ! -S /var/run/docker.sock ]]; then
-            echo "The SSH user needs access to the Linux Docker engine at /var/run/docker.sock." >&2
-            exit 1
-          fi
+          sshpass -e ssh "${ssh_options[@]}" "$target" sh -s -- "$remote_dir" <<'REMOTE'
+          set -eu
           umask 077
           mkdir -p -- "$HOME/$1"
           REMOTE
 
           git archive --format=tar.gz HEAD > "$archive"
-          scp "${ssh_options[@]}" "$archive" "$target:$remote_dir/source.tar.gz"
+          sshpass -e scp -O "${ssh_options[@]}" "$archive" "$target:$remote_dir/source.tar.gz"
 
-          ssh "${ssh_options[@]}" "$target" bash -s -- "$remote_dir" "$APP_PORT" <<'REMOTE'
-          set -euo pipefail
+          sshpass -e ssh "${ssh_options[@]}" "$target" sh -s -- "$remote_dir" "$APP_PORT" <<'REMOTE'
+          set -eu
           release_dir="$HOME/$1"
           export APP_PORT="$2"
           cd "$release_dir"
           tar -xzf source.tar.gz
           rm -- source.tar.gz
 
-          compose=(docker compose --project-name php-sandbox --file compose.yaml)
-          if ! "${compose[@]}" up -d --build --wait --wait-timeout 120; then
-            "${compose[@]}" ps --all || true
-            "${compose[@]}" logs --tail 60 || true
+          echo "Source files uploaded to $release_dir."
+
+          if [ "$(uname -s)" != Linux ] || ! command -v docker >/dev/null || ! docker compose version; then
+            echo "Source uploaded, but starting this application requires a Linux server with Docker Engine and Docker Compose." >&2
+            exit 1
+          fi
+          if [ ! -S /var/run/docker.sock ] || [ "$(docker info --format '{{.OSType}}')" != linux ]; then
+            echo "Source uploaded, but the SSH user needs access to the Linux Docker engine at /var/run/docker.sock." >&2
+            exit 1
+          fi
+
+          compose() {
+            docker compose --project-name php-sandbox --file compose.yaml "$@"
+          }
+          if ! compose up -d --build --wait --wait-timeout 120; then
+            compose ps --all || true
+            compose logs --tail 60 || true
             exit 1
           fi
 
           ln -sfn -- "$release_dir" "$HOME/.local/share/php-sandbox/current"
-          "${compose[@]}" ps
+          compose ps
           REMOTE
